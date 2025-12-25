@@ -1,0 +1,596 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+    <link rel="manifest" href="manifest.json">
+    
+    <meta name="referrer" content="no-referrer">
+    <meta charset="UTF-8">
+    <title>Magical Christmas Tree</title>
+    <style>
+        body {
+            margin: 0;
+            background: radial-gradient(circle at center, #1a1a2e 0%, #000000 100%);
+            overflow: hidden;
+            height: 100vh;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            font-family: 'Arial', sans-serif;
+        }
+        canvas {
+            position: absolute;
+            top: 0;
+            left: 0;
+            z-index: 1;
+        }
+        /* 交互遮罩层：用于触发音乐播放 */
+        #overlay {
+            position: absolute;
+            z-index: 10;
+            color: #fff;
+            text-align: center;
+            cursor: pointer;
+            background: rgba(0,0,0,0.6);
+            width: 100%;
+            height: 100%;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            transition: opacity 0.8s;
+        }
+        h1 {
+            font-size: 3rem;
+            text-shadow: 0 0 20px #ff0055, 0 0 40px #ff0055;
+            margin-bottom: 20px;
+        }
+        p {
+            font-size: 1.2rem;
+            opacity: 0.8;
+            animation: pulse 1.5s infinite;
+        }
+        @keyframes pulse {
+            0% { opacity: 0.5; transform: scale(0.95); }
+            50% { opacity: 1; transform: scale(1.05); }
+            100% { opacity: 0.5; transform: scale(0.95); }
+        }
+    </style>
+</head>
+<body>
+
+    <div id="overlay">
+        <h1>🎄 圣诞快乐</h1>
+        <p>👆 点击屏幕开启魔法与音乐 🎵</p>
+    </div>
+
+    <canvas id="canvas"></canvas>
+
+    <audio id="bgm" loop>
+        <source src="music.mp3" type="audio/mpeg">
+        你的浏览器不支持 audio 标签。
+    </audio>
+
+<script>
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+const overlay = document.getElementById('overlay');
+const bgm = document.getElementById('bgm');
+
+let width, height;
+let dpr = 1;
+
+// ✅ 让“树的比例”在手机/电脑一致的关键参数
+let treeTop = 60;
+let treeBottom = 0;
+let treeHeight = 0;
+let baseRadius = 260;
+
+let particles = [];
+let snow = [];
+let angleOffset = 0; // 整体旋转角度
+
+// ✅ 背景星空（一次生成，轻微闪烁）
+let bgStars = [];
+function initBgStars() {
+  bgStars = [];
+  const n = Math.floor(Math.min(220, Math.max(120, (width * height) / 12000)));
+  for (let i = 0; i < n; i++) {
+    bgStars.push({
+      x: Math.random() * width,
+      y: Math.random() * height,
+      r: Math.random() * 1.4 + 0.2,
+      a: Math.random() * 0.55 + 0.15,
+      tw: Math.random() * Math.PI * 2,
+      sp: Math.random() * 0.004 + 0.0015
+    });
+  }
+}
+
+function resize() {
+  // iOS Safari 地址栏会影响 innerHeight，用 visualViewport 更稳
+  const vw = window.visualViewport ? window.visualViewport.width : window.innerWidth;
+  const vh = window.visualViewport ? window.visualViewport.height : window.innerHeight;
+
+  dpr = Math.min(2, window.devicePixelRatio || 1);
+
+  canvas.width = Math.floor(vw * dpr);
+  canvas.height = Math.floor(vh * dpr);
+  canvas.style.width = vw + "px";
+  canvas.style.height = vh + "px";
+
+  // 之后所有绘制用“CSS 像素坐标”
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+  width = vw;
+  height = vh;
+
+  // ✅ 树固定占屏的中间一段，不随竖屏被拉成“长针”
+  treeTop = Math.max(70, height * 0.10);
+  treeBottom = height * 0.86;
+  treeHeight = treeBottom - treeTop;
+
+  // ✅ 树的“胖瘦”跟短边走，竖屏也不会变细
+  baseRadius = Math.min(width, height) * 0.36; // 可调：0.33~0.40
+
+  // ✅ 重新生成背景星点（适配新尺寸）
+  initBgStars();
+}
+window.addEventListener('resize', resize);
+if (window.visualViewport) window.visualViewport.addEventListener('resize', resize);
+resize();
+
+function rand(a, b) { return a + Math.random() * (b - a); }
+function clamp(x, a, b) { return Math.max(a, Math.min(b, x)); }
+
+// ----------------------
+// 祝福语（右下角，两行逐字出现）
+// ----------------------
+const blessing = {
+  lines: ["🎄 圣诞快乐，愿你心里常亮", "✨ 新年将至，万事皆如意"],
+  startAt: null,
+  speedMs: 45
+};
+
+function drawBlessing() {
+  if (blessing.startAt == null) return;
+
+  const elapsed = performance.now() - blessing.startAt;
+  const totalChars = blessing.lines.reduce((sum, s) => sum + s.length, 0);
+  const count = Math.min(totalChars, Math.floor(elapsed / blessing.speedMs));
+
+  let remain = count;
+  const shown = blessing.lines.map(line => {
+    const take = Math.min(remain, line.length);
+    remain -= take;
+    return line.slice(0, take);
+  });
+
+  const margin = 36;
+  const fontSize = Math.max(20, Math.floor(Math.min(width, height) / 36));
+  const lineGap = Math.floor(fontSize * 0.35);
+
+  ctx.save();
+  ctx.font = `600 ${fontSize}px "Microsoft YaHei", "PingFang SC", Arial`;
+  ctx.textAlign = "right";
+  ctx.textBaseline = "bottom";
+
+  const w1 = ctx.measureText(shown[0]).width;
+  const w2 = ctx.measureText(shown[1]).width;
+  const boxW = Math.max(w1, w2) + 22;
+  const boxH = fontSize * 2 + lineGap + 18;
+
+  const x = width - margin;
+  const y = height - margin;
+  const bx = x - boxW;
+  const by = y - boxH;
+  const r = 14;
+
+  ctx.globalAlpha = 0.55;
+  ctx.fillStyle = "rgba(0,0,0,0.55)";
+  ctx.beginPath();
+  if (ctx.roundRect) ctx.roundRect(bx, by, boxW, boxH, r);
+  else {
+    ctx.moveTo(bx + r, by);
+    ctx.arcTo(bx + boxW, by, bx + boxW, by + boxH, r);
+    ctx.arcTo(bx + boxW, by + boxH, bx, by + boxH, r);
+    ctx.arcTo(bx, by + boxH, bx, by, r);
+    ctx.arcTo(bx, by, bx + boxW, by, r);
+    ctx.closePath();
+  }
+  ctx.fill();
+
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = "rgba(255,255,255,0.95)";
+  ctx.shadowBlur = 12;
+  ctx.shadowColor = "rgba(255, 220, 140, 0.35)";
+
+  ctx.fillText(shown[1], x - 10, y - 8);
+  ctx.fillText(shown[0], x - 10, y - 8 - fontSize - lineGap);
+
+  ctx.restore();
+}
+
+overlay.addEventListener('click', () => {
+  overlay.style.opacity = '0';
+  setTimeout(() => overlay.style.display = 'none', 800);
+  bgm.volume = 0.5;
+  bgm.load();
+  bgm.play().catch(e => console.log("播放失败，可能是浏览器策略拦截", e));
+
+  blessing.startAt = performance.now();
+});
+
+// ----------------------
+// 1. 树粒子（更华丽版）
+// kind: "leaf" | "light" | "bauble"
+// ----------------------
+class TreeParticle {
+  constructor(kind = "leaf") {
+    this.kind = kind;
+    this.phase = Math.random() * Math.PI * 2;
+    this.reset(true);
+  }
+
+  reset(initial = false) {
+    this.y = initial ? (treeTop + Math.random() * treeHeight) : treeBottom;
+    this.angle = Math.random() * Math.PI * 2;
+
+    this.speed = (this.kind === "light") ? rand(0.012, 0.028) : rand(0.010, 0.022);
+    this.radiusFactor = baseRadius;
+
+    if (this.kind === "leaf") {
+      this.hue = 115 + Math.random() * 50;
+      this.lightness = 40 + Math.random() * 25;
+      this.size = 0.6 + Math.random() * 2.2;
+
+      // ✅ 轻微偏向树的轮廓，让树更“蓬”
+      this.edgeBias = Math.random(); // 0~1
+    } else if (this.kind === "light") {
+      const palette = [0, 25, 50, 120, 200, 280, 330];
+      this.hue = palette[Math.floor(Math.random() * palette.length)];
+      this.lightness = 60 + Math.random() * 25;
+      this.size = 1.2 + Math.random() * 3.0;
+    } else if (this.kind === "bauble") {
+      const palette = [0, 40, 210, 275, 320];
+      this.hue = palette[Math.floor(Math.random() * palette.length)];
+      this.lightness = 55 + Math.random() * 20;
+      this.size = 3.6 + Math.random() * 4.2;
+    }
+  }
+
+  update() {
+    this.y -= 1;
+    this.angle += this.speed;
+
+    const t = (this.y - treeTop) / treeHeight;
+    const currentRadius = t * this.radiusFactor;
+
+    // ✅ 叶子略偏外缘，轮廓更饱满
+    let rBias = currentRadius;
+    if (this.kind === "leaf") {
+      const push = 0.65 + 0.55 * (this.edgeBias ?? 0.5);
+      rBias = currentRadius * push;
+    }
+
+    const x3d = Math.cos(this.angle + angleOffset) * rBias;
+    const z3d = Math.sin(this.angle + angleOffset) * rBias;
+
+    const perspective = 320;
+    const scale = perspective / (perspective + z3d + 380);
+
+    this.projX = width / 2 + x3d * scale;
+    this.projY = this.y;
+    this.projSize = this.size * scale;
+
+    this.depth = z3d;
+    this.alpha = clamp(scale * 1.15, 0.08, 1);
+
+    if (this.kind === "light") {
+      this.twinkle = 0.55 + 0.45 * Math.sin((performance.now() * 0.006) + this.phase);
+    } else if (this.kind === "bauble") {
+      this.twinkle = 0.60 + 0.40 * Math.sin((performance.now() * 0.004) + this.phase);
+    } else {
+      this.twinkle = 0;
+    }
+
+    if (this.y < treeTop + 8) this.reset();
+  }
+
+  draw() {
+    const r = this.projSize;
+
+    if (this.kind === "leaf") {
+      ctx.beginPath();
+      ctx.arc(this.projX, this.projY, r, 0, Math.PI * 2);
+      ctx.fillStyle = `hsla(${this.hue}, 90%, ${this.lightness}%, ${this.alpha})`;
+      ctx.shadowBlur = 0;
+      ctx.fill();
+      return;
+    }
+
+    if (this.kind === "light") {
+      ctx.beginPath();
+      ctx.arc(this.projX, this.projY, r, 0, Math.PI * 2);
+
+      // ✅ 灯泡更“呼吸”，亮时更亮、暗时更柔
+      const breathe = 0.55 + 0.45 * Math.pow(this.twinkle, 1.6);
+      const a = clamp(this.alpha * (0.55 + 0.85 * breathe), 0.14, 1);
+
+      ctx.fillStyle = `hsla(${this.hue}, 95%, ${this.lightness}%, ${a})`;
+      ctx.shadowBlur = 22 * (0.7 + breathe);
+      ctx.shadowColor = `hsla(${this.hue}, 95%, 70%, ${a})`;
+      ctx.fill();
+      ctx.shadowBlur = 0;
+
+      if (this.twinkle > 0.93) {
+        ctx.save();
+        ctx.globalAlpha = 0.28 * this.twinkle;
+        ctx.beginPath();
+        ctx.moveTo(this.projX - r * 2.2, this.projY);
+        ctx.lineTo(this.projX + r * 2.2, this.projY);
+        ctx.moveTo(this.projX, this.projY - r * 2.2);
+        ctx.lineTo(this.projX, this.projY + r * 2.2);
+        ctx.strokeStyle = `hsla(${this.hue}, 95%, 80%, 1)`;
+        ctx.lineWidth = Math.max(0.8, r * 0.25);
+        ctx.stroke();
+        ctx.restore();
+      }
+      return;
+    }
+
+    if (this.kind === "bauble") {
+      const a = clamp(this.alpha * (0.65 + 0.55 * this.twinkle), 0.18, 0.98);
+      const gx = this.projX - r * 0.35;
+      const gy = this.projY - r * 0.35;
+
+      const grad = ctx.createRadialGradient(gx, gy, r * 0.15, this.projX, this.projY, r * 1.25);
+      grad.addColorStop(0, `hsla(${this.hue}, 95%, 90%, ${a})`);
+      grad.addColorStop(0.35, `hsla(${this.hue}, 92%, ${this.lightness}%, ${a})`);
+      grad.addColorStop(1, `hsla(${this.hue}, 85%, 24%, ${a})`);
+
+      ctx.beginPath();
+      ctx.arc(this.projX, this.projY, r, 0, Math.PI * 2);
+      ctx.fillStyle = grad;
+      ctx.shadowBlur = 26 * (0.7 + this.twinkle);
+      ctx.shadowColor = `hsla(${this.hue}, 95%, 70%, ${a})`;
+      ctx.fill();
+      ctx.shadowBlur = 0;
+
+      ctx.save();
+      ctx.globalAlpha = 0.48 * a;
+      ctx.beginPath();
+      ctx.arc(this.projX - r * 0.30, this.projY - r * 0.30, r * 0.22, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(255,255,255,0.9)";
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+}
+
+// ----------------------
+// 2. 雪花（不改）
+// ----------------------
+class Snow {
+  constructor() { this.reset(); }
+  reset() {
+    this.x = Math.random() * width;
+    this.y = Math.random() * -height;
+    this.speed = Math.random() * 2 + 1;
+    this.size = Math.random() * 2;
+    this.drift = Math.random() * 1 - 0.5;
+  }
+  update() {
+    this.y += this.speed;
+    this.x += this.drift;
+    if (this.y > height) this.reset();
+  }
+  draw() {
+    ctx.beginPath();
+    ctx.arc(this.x, this.y, this.size, 0, Math.PI * 2);
+    ctx.fillStyle = "rgba(255, 255, 255, 0.5)";
+    ctx.fill();
+  }
+}
+
+// ----------------------
+// 金色花环丝带（只画树）
+// ----------------------
+function drawGarland() {
+  const cx = width / 2;
+  const topY = treeTop;
+  const bottomY = treeBottom;
+
+  ctx.save();
+  ctx.globalCompositeOperation = "lighter";
+  ctx.lineWidth = 2.2;
+
+  for (let band = 0; band < 3; band++) {
+    ctx.beginPath();
+    let first = true;
+
+    const phase = band * 1.6 + angleOffset * 1.3;
+    const amp = 0.85 + band * 0.10;
+
+    for (let y = topY + band * 80; y < bottomY; y += 6) {
+      const tt = (y - topY) / (bottomY - topY);
+      const r = tt * baseRadius * amp;
+      const ang = phase + tt * 10.0;
+      const x3d = Math.cos(ang) * r;
+      const z3d = Math.sin(ang) * r;
+
+      const perspective = 320;
+      const scale = perspective / (perspective + z3d + 380);
+
+      const x = cx + x3d * scale;
+      const yy = y;
+
+      if (first) { ctx.moveTo(x, yy); first = false; }
+      else ctx.lineTo(x, yy);
+    }
+
+    const a = 0.18 + 0.08 * Math.sin(performance.now() * 0.002 + band);
+    ctx.strokeStyle = `rgba(255, 210, 90, ${a})`;
+    ctx.shadowBlur = 18;
+    ctx.shadowColor = "rgba(255, 170, 40, 0.35)";
+    ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
+// ----------------------
+// 地面辉光（跟着树底部走）
+// ----------------------
+function drawGroundGlow() {
+  const cx = width / 2;
+  const y = treeBottom + 55;
+
+  ctx.save();
+  ctx.globalCompositeOperation = "lighter";
+
+  const g = ctx.createRadialGradient(cx, y, 0, cx, y, Math.min(width, height) * 0.55);
+  g.addColorStop(0, "rgba(120, 255, 200, 0.10)");
+  g.addColorStop(0.25, "rgba(80, 210, 170, 0.06)");
+  g.addColorStop(1, "rgba(0, 0, 0, 0)");
+
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.ellipse(cx, y, width * 0.42, height * 0.16, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.restore();
+}
+
+// ----------------------
+// 星星（跟着树顶走）
+// ----------------------
+function drawStar() {
+  const cx = width / 2;
+  const cy = treeTop - 10;
+
+  // ✅ 轻微脉冲，让星更“活”
+  const pulse = 0.78 + 0.22 * Math.sin(performance.now() * 0.0025);
+
+  const spikes = 5;
+  const outerRadius = 26;
+  const innerRadius = 10;
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(cx, cy, 62 * pulse, 0, Math.PI * 2);
+  const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, 62 * pulse);
+  g.addColorStop(0, `rgba(255,245,170,${0.48 + 0.16 * pulse})`);
+  g.addColorStop(1, "rgba(255,180,60,0)");
+  ctx.fillStyle = g;
+  ctx.fill();
+  ctx.restore();
+
+  let rot = Math.PI / 2 * 3 + angleOffset;
+  let x, y;
+  let step = Math.PI / spikes;
+
+  ctx.beginPath();
+  for (let i = 0; i < spikes; i++) {
+    x = cx + Math.cos(rot) * outerRadius;
+    y = cy + Math.sin(rot) * outerRadius;
+    ctx.lineTo(x, y);
+    rot += step;
+    x = cx + Math.cos(rot) * innerRadius;
+    y = cy + Math.sin(rot) * innerRadius;
+    ctx.lineTo(x, y);
+    rot += step;
+  }
+  ctx.closePath();
+
+  ctx.fillStyle = "#fff3a0";
+  ctx.shadowBlur = 40;
+  ctx.shadowColor = "#ffaa00";
+  ctx.fill();
+  ctx.shadowBlur = 0;
+}
+
+// 初始化
+function init() {
+  particles = [];
+  snow = [];
+
+  for (let i = 0; i < 1100; i++) particles.push(new TreeParticle("leaf"));
+  for (let i = 0; i < 320; i++) particles.push(new TreeParticle("light"));
+  for (let i = 0; i < 90; i++) particles.push(new TreeParticle("bauble"));
+
+  // ✅ 额外一圈针叶点，让轮廓更饱满（不影响整体风格）
+  for (let i = 0; i < 260; i++) particles.push(new TreeParticle("leaf"));
+
+  for (let i = 0; i < 100; i++) snow.push(new Snow());
+}
+
+function drawBackground() {
+  const lg = ctx.createLinearGradient(0, 0, 0, height);
+  lg.addColorStop(0, "rgba(18, 22, 45, 1)");
+  lg.addColorStop(0.55, "rgba(10, 14, 28, 1)");
+  lg.addColorStop(1, "rgba(6, 8, 14, 1)");
+  ctx.fillStyle = lg;
+  ctx.fillRect(0, 0, width, height);
+
+  // ✅ 星点层（轻微闪烁）
+  ctx.save();
+  for (const s of bgStars) {
+    s.tw += s.sp;
+    const a = s.a * (0.75 + 0.25 * Math.sin(s.tw + performance.now() * 0.001));
+    ctx.globalAlpha = a;
+    ctx.beginPath();
+    ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+    ctx.fillStyle = "rgba(255,255,255,1)";
+    ctx.fill();
+  }
+  ctx.restore();
+
+  const t = performance.now() * 0.00025;
+  for (let i = 0; i < 3; i++) {
+    const yy = height * (0.18 + i * 0.18) + Math.sin(t * (1.1 + i * 0.4)) * 30;
+    const g2 = ctx.createRadialGradient(width * 0.5, yy, 0, width * 0.5, yy, width * 0.8);
+    g2.addColorStop(0, `rgba(80, 220, 200, ${0.06 - i * 0.01})`);
+    g2.addColorStop(0.45, `rgba(170, 120, 255, ${0.035 - i * 0.008})`);
+    g2.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.fillStyle = g2;
+    ctx.fillRect(0, 0, width, height);
+  }
+
+  ctx.fillStyle = "rgba(0, 0, 0, 0.16)";
+  ctx.fillRect(0, 0, width, height);
+}
+
+function animate() {
+  drawBackground();
+
+  snow.forEach(s => { s.update(); s.draw(); });
+
+  angleOffset += 0.01;
+
+  drawGroundGlow();
+
+  particles.forEach(p => p.update());
+  particles.sort((a, b) => a.depth - b.depth);
+  particles.forEach(p => p.draw());
+
+  drawGarland();
+  drawStar();
+
+  drawBlessing();
+
+  requestAnimationFrame(animate);
+}
+
+init();
+animate();
+
+const isWeChat = /MicroMessenger/i.test(navigator.userAgent);
+if (!isWeChat && 'serviceWorker' in navigator) {
+  navigator.serviceWorker.register('./sw.js').catch(()=>{});
+}
+
+</script>
+
+
+</body>
+</html>
